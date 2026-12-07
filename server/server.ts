@@ -559,7 +559,8 @@ function placeFilters(sql: string, offset: number): string {
 }
 
 async function qJiraSearch(a: { q?: string; specification?: string; workGroup?: string; status?: string; days?: number; limit?: number }) {
-    const q = String(a.q ?? (a as any).query ?? "").trim();
+    // Paths and FHIRPath calls (Patient.name.hasValue()) are split the same way the index splits them.
+    const q = String(a.q ?? (a as any).query ?? "").replace(/[.()\[\]]/g, " ").trim();
     if (!q) throw new HttpError(400, "q is required");
     const limit = intParam("limit", a.limit, 20, 1, 200);
     const f = likeFilters(a);
@@ -567,7 +568,7 @@ async function qJiraSearch(a: { q?: string; specification?: string; workGroup?: 
     const rows: any[] = await reader.unsafe(`
     with q as (select websearch_to_tsquery('english', $1) tq),
     ih as (select i.key, ts_rank('{0.02,0.05,0.2,1.0}', i.tsv, q.tq)
-                         + case when to_tsvector('english', i.key || ' ' || i.title) @@ q.tq then 1 else 0 end r
+                         + case when to_tsvector('english', i.key || ' ' || regexp_replace(i.title, '[.()\\[\\]]', ' ', 'g')) @@ q.tq then 1 else 0 end r
              from fhir.jira_issues i, q where i.tsv @@ q.tq),
     ch as (select c.issue_key key, count(*) n, max(ts_rank_cd(c.tsv, q.tq)) r from fhir.jira_comments c, q where c.tsv @@ q.tq group by 1),
     h as (select coalesce(ih.key, ch.key) key, coalesce(ih.r,0) + coalesce(ch.r,0)*0.1 + ln(1+coalesce(ch.n,0))*0.02 score,
@@ -600,7 +601,7 @@ async function qJiraIssue(a: { key?: string }) {
        where l.issue_key = ${key} order by l.kind, l.related_key`;
     const similar: any[] = await reader`
       with q as (select to_tsquery('english', string_agg(w, ' | ')) tq
-                   from (select distinct lexeme w from unnest(to_tsvector('english', ${issue.title ?? ""})) limit 12) x)
+                   from (select distinct lexeme w from unnest(to_tsvector('english', ${String(issue.title ?? "").replace(/[.()\[\]]/g, " ")})) limit 12) x)
       select i.key, i.title, i.status, i.resolution, i.specification, round(ts_rank_cd(i.tsv, q.tq)::numeric, 4) score
         from fhir.jira_issues i, q
        where i.tsv @@ q.tq and i.key <> ${key}

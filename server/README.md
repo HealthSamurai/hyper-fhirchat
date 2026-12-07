@@ -14,6 +14,7 @@ in the parent directory is its client.
 | `sync.sh` | hourly copy from the loader database into the service database |
 | `sql/01_schema.sql` | extension `pg_trgm`, schema `fhir` (mirror) and `fhirchat` (query log, sync history) in the service database |
 | `sql/03_jira.sql` | JIRA tables (`fhir.jira_*`); `sync.sh` applies it once, when the loader has JIRA and the copy does not yet |
+| `sql/04_jira_paths.sql` | 1.2.1 upgrade: search vectors that split FHIRPath calls and paths; `sync.sh` applies it once |
 | `sql/02_roles.sql` | read-only role `fhir_reader`; run with `psql "$URL" -v pw="<password>" -f sql/02_roles.sql` |
 | `smoke.ts` | end-to-end test: starts the server with its own test JWKS and runs 60+ checks |
 | `devhub.ts` | local gateway emulator that signs assertions, for manual testing |
