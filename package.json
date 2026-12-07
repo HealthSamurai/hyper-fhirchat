@@ -6,9 +6,10 @@
     "src": "src",
     "label": "FHIR Chat",
     "icon": "ph-chats-circle",
-    "description": "Search, read and query a read-only mirror of the public FHIR community chat (chat.fhir.org) served by a fhirchat service.",
+    "description": "Search, read and query a read-only mirror of the public FHIR community chat (chat.fhir.org) and HL7 FHIR JIRA, served by a fhirchat service.",
     "domains": [
-      "chat.fhir.org"
+      "chat.fhir.org",
+      "jira.hl7.org"
     ],
     "configuration": {
       "settings": [
@@ -16,7 +17,7 @@
       ]
     }
   },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/HealthSamurai/hyper-fhirchat.git"

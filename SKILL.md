@@ -1,9 +1,9 @@
 ---
 name: fhirchat
-description: "Search, read and query the shared read-only mirror of the public FHIR community chat (chat.fhir.org): message and topic search, channels, whole discussions, single posts with permalinks, author activity and read-only SQL."
+description: "Search, read and query a shared read-only mirror of the public FHIR community chat (chat.fhir.org) and of HL7 FHIR JIRA (FHIR-* issues): message, topic and issue search, whole discussions, issues with comments and the chat topics that mention them, author activity and read-only SQL."
 ---
 
-# FHIR community chat (shared, read-only)
+# FHIR community chat and JIRA (shared, read-only)
 
 A client for a `fhirchat` service (set its address in `fhirchat.baseUrl`). The service holds a mirror of the
 **public** Zulip at [chat.fhir.org](https://chat.fhir.org) — every channel, topic and message since July 2016
@@ -27,6 +27,28 @@ await ctx.fns.fhirchat.hot({ days: 7, minMessages: 5 });            // what is l
 await ctx.fns.fhirchat.sql({ sql: "select ...", limit: 2000 });     // counts, rankings, time series
 await ctx.fns.fhirchat.health({});                                  // is the service reachable at all
 ```
+
+## HL7 FHIR JIRA
+
+The same service mirrors the HL7 JIRA project "FHIR Specification Feedback" — every `FHIR-*` change request,
+technical correction and question on the FHIR core spec and IGs since 2015, with comments, ballot fields
+(specification, work group, resolution and its description, vote) — refreshed hourly. Use it to answer "was this
+already raised / what did the work group decide / why", then follow the issue into the chat.
+
+```ts
+await ctx.fns.fhirchat.jiraSearch({ query: "additional bindings" });                          // issues, best title match first
+await ctx.fns.fhirchat.jiraSearch({ query: "must support", specification: "US Core", status: "Triaged" });
+await ctx.fns.fhirchat.jiraIssue({ key: "FHIR-48479" });     // fields, comments, linked + similar issues, chat topics
+await ctx.fns.fhirchat.jiraList({ workGroup: "Terminology", days: 30 });                     // recent, newest first
+await ctx.fns.fhirchat.jiraList({ groupBy: "work_group" });                                  // counts per work group
+```
+
+`jiraIssue(...).discussions` lists the chat topics that mention the key (`FHIR-12345` or a jira.hl7.org link),
+conversations between people first and github/CI bot channels last; read one with
+`fhirchat.topic({ topicId })`. In the other direction, `fhirchat.search({ query: "FHIR-45719" })` finds the posts
+that cite an issue. Statuses: Submitted → Triaged → Waiting for Input → Resolved - change required / Resolved - No
+Change → Applied → Published (plus Duplicate, Deferred). An unknown key is an error that says the issue is not
+mirrored, never an empty record.
 
 The usual path is `search` → `topic`, or `search` → `post` when one message is the answer. Looking for "the
 thread about X"? Use `scope: "topics"` first: it ranks whole threads by the messages matching inside them
@@ -81,6 +103,10 @@ lists the tables and columns:
 - `fhir.zulip_messages` — messages: `zulip_id`, `stream_id`, `topic_id`, `sender_email`, `sender_full_name`, `content` (Markdown), `content_text`, `timestamp` (epoch seconds)
 - `fhir.zulip_participants` — people: `id`, `sender_email`, `sender_full_name`
 - `fhir.zulip_topic_participants` — who wrote in which topic: `topic_id`, `participant_id`, `message_count`, `last_message_at`
+- `fhir.jira_issues` — JIRA issues: `key`, `title`, `description`, `type`, `status`, `resolution`, `specification`, `work_group`, `resolution_description`, `vote`, `vote_date`, `related_artifacts`, `related_pages`, `raised_in_version`, `applied_for_version`, `reporter`, `created_at`, `updated_at`, `resolved_at`, `comment_count`, `tsv` (full text)
+- `fhir.jira_comments` — `id`, `issue_key`, `author`, `created_at`, `body`, `tsv`
+- `fhir.jira_issue_links` — `issue_key`, `related_key`, `kind` (related | duplicate | duplicate_voted)
+- `fhir.jira_chat_links` — issue mentioned in chat: `issue_key`, `message_id` (= zulip_messages.zulip_id), `topic_id`
 
 Times are epoch seconds: `to_timestamp("timestamp")`, and for a window
 `"timestamp" >= extract(epoch from now() - interval '30 days')`.
@@ -119,7 +145,7 @@ this: the service applies the same rules to every endpoint.
 
 ## Also on this Hyper
 
-The `fhir` plugin owns the mirror itself (sync, digests) and queries the local database directly. Use
+The `fhir` plugin owns the mirror itself (chat and JIRA sync, digests) and queries the local database directly. Use
 `fhirchat` when the data should come from the shared service; use `fhir` only in the env that owns the mirror.
 
 ## MCP
@@ -127,5 +153,6 @@ The `fhir` plugin owns the mirror itself (sync, digests) and queries the local d
 The same service speaks MCP at `POST <baseUrl>/mcp` for Claude Desktop and Cursor. The tools are the same
 capabilities under the names an MCP client sees: `fhir_search` = `search`, `fhir_hot` = `hot`,
 `fhir_thread` = `topic`, `fhir_message` = `post`, `fhir_person` = `author`, `fhir_streams` = `streams`,
-`fhir_stats` = `stats`, `fhir_sql` = `sql`. That endpoint is for external clients; from Hyper call the
+`fhir_stats` = `stats`, `fhir_sql` = `sql`, `jira_search` = `jiraSearch`, `jira_issue` = `jiraIssue`,
+`jira_list` = `jiraList`. That endpoint is for external clients; from Hyper call the
 functions above.

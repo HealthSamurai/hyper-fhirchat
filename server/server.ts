@@ -528,6 +528,115 @@ async function qSql(a: { sql?: string; limit?: number }) {
     return { rowCount: rows.length, truncated, limit, rows, sql };
 }
 
+// ---------------------------------------------------------------- jira
+
+// HL7 FHIR JIRA issues, loaded by the `fhir` plugin into fhir.jira_issues / jira_comments / jira_issue_links /
+// jira_chat_links and copied here by sync.sh. Same ranking as the plugin's fhir.jiraSearch.
+const JIRA_GROUPS = ["specification", "work_group", "status", "resolution", "type", "priority", "reporter", "assignee", "applied_for_version", "raised_in_version"] as const;
+const JIRA_BROWSE = "https://jira.hl7.org/browse/";
+
+function likeFilters(a: any, prefix = "i."): { sql: string; params: any[] } {
+    const parts: string[] = [], params: any[] = [];
+    const like = (col: string, v: any) => { if (v != null && String(v).trim()) { params.push(`%${String(v).trim()}%`); parts.push(`${prefix}${col} ilike $${params.length + 100}`); } };
+    like("specification", a.specification); like("work_group", a.workGroup ?? a.work_group); like("status", a.status);
+    like("resolution", a.resolution); like("type", a.type);
+    if (a.reporter) { params.push(String(a.reporter)); parts.push(`${prefix}reporter = $${params.length + 100}`); }
+    if (a.days) { params.push(Math.max(1, Math.min(7300, Number(a.days)))); parts.push(`${prefix}updated_at > now() - make_interval(days => $${params.length + 100}::int)`); }
+    return { sql: parts.join(" and "), params };
+}
+
+/** Renumbers the $101.. placeholders of likeFilters to follow `offset` fixed parameters. */
+function placeFilters(sql: string, offset: number): string {
+    return sql.replace(/\$(\d{3})/g, (_, n) => `$${Number(n) - 100 + offset}`);
+}
+
+async function qJiraSearch(a: { q?: string; specification?: string; workGroup?: string; status?: string; days?: number; limit?: number }) {
+    const q = String(a.q ?? (a as any).query ?? "").trim();
+    if (!q) throw new HttpError(400, "q is required");
+    const limit = Math.max(1, Math.min(200, Number(a.limit ?? 20)));
+    const f = likeFilters(a);
+    const where = f.sql ? `where ${placeFilters(f.sql, 1)}` : "";
+    const rows: any[] = await reader.unsafe(`
+    with q as (select websearch_to_tsquery('english', $1) tq),
+    ih as (select i.key, ts_rank('{0.02,0.05,0.2,1.0}', i.tsv, q.tq)
+                         + case when to_tsvector('english', i.key || ' ' || i.title) @@ q.tq then 1 else 0 end r
+             from fhir.jira_issues i, q where i.tsv @@ q.tq),
+    ch as (select c.issue_key key, count(*) n, max(ts_rank_cd(c.tsv, q.tq)) r from fhir.jira_comments c, q where c.tsv @@ q.tq group by 1),
+    h as (select coalesce(ih.key, ch.key) key, coalesce(ih.r,0) + coalesce(ch.r,0)*0.1 + ln(1+coalesce(ch.n,0))*0.02 score,
+                 coalesce(ch.n,0) comment_matches, ih.key is not null in_issue from ih full join ch on ch.key = ih.key)
+    select i.key, i.title, i.status, i.resolution, i.type, i.priority, i.specification, i.work_group, i.updated_at,
+           i.comment_count, h.comment_matches, h.in_issue, round(h.score::numeric, 4) score,
+           ts_headline('english', left(coalesce(nullif(i.description,''), i.title), 20000), (select tq from q),
+             'MaxFragments=2,MaxWords=25,MinWords=8,StartSel=«,StopSel=»') excerpt
+      from h join fhir.jira_issues i on i.key = h.key ${where}
+     order by h.score desc, i.updated_at desc limit ${limit}`, [q, ...f.params]);
+    return rows.map((r) => ({
+        key: r.key, title: r.title, status: r.status, resolution: r.resolution, type: r.type, priority: r.priority,
+        specification: r.specification, workGroup: r.work_group, updatedAt: r.updated_at,
+        comments: Number(r.comment_count ?? 0), commentMatches: Number(r.comment_matches ?? 0),
+        matchedIn: r.in_issue ? (Number(r.comment_matches) ? "both" : "issue") : "comments",
+        score: Number(r.score), excerpt: r.excerpt, url: JIRA_BROWSE + r.key,
+    }));
+}
+
+async function qJiraIssue(a: { key?: string }) {
+    const key = String(a.key ?? "").trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) throw new HttpError(400, "key must look like FHIR-12345");
+    const found: any[] = await reader`select * from fhir.jira_issues where key = ${key}`;
+    if (!found.length) throw new HttpError(404, `${key} is not in the mirror`);
+    const issue = found[0]; delete issue.tsv; delete issue.embedding; delete issue.embed_hash;
+    const comments: any[] = await reader`select id, author, created_at, body from fhir.jira_comments where issue_key = ${key} order by created_at, id`;
+    const linked: any[] = await reader`
+      select l.kind, l.related_key key, i.title, i.status, i.resolution
+        from fhir.jira_issue_links l left join fhir.jira_issues i on i.key = l.related_key
+       where l.issue_key = ${key} order by l.kind, l.related_key`;
+    const similar: any[] = await reader`
+      with q as (select to_tsquery('english', string_agg(w, ' | ')) tq
+                   from (select distinct lexeme w from unnest(to_tsvector('english', ${issue.title ?? ""})) limit 12) x)
+      select i.key, i.title, i.status, i.resolution, i.specification, round(ts_rank_cd(i.tsv, q.tq)::numeric, 4) score
+        from fhir.jira_issues i, q
+       where i.tsv @@ q.tq and i.key <> ${key}
+         and (${issue.specification}::text is null or i.specification = ${issue.specification})
+         and not exists (select 1 from fhir.jira_issue_links l where l.issue_key = ${key} and l.related_key = i.key)
+       order by ts_rank_cd(i.tsv, q.tq) desc limit 5`;
+    const discussions: any[] = await reader`
+      with topics as (select distinct topic_id from fhir.jira_chat_links where issue_key = ${key}),
+      per as (select m.stream_id, m.sender_email, count(*) c from fhir.zulip_messages m
+               where m.stream_id in (select t.stream_id from fhir.zulip_topics t where t.id in (select topic_id from topics))
+               group by 1, 2),
+      bots as (select stream_id from per group by stream_id having max(c)::numeric / sum(c) > 0.9)
+      select t.id topic_id, s.name stream, t.topic, t.message_count, t.participant_count,
+             count(l.message_id)::int mentions, to_timestamp(max(m.timestamp)) last_mention_at, (b.stream_id is not null) machine_feed
+        from fhir.jira_chat_links l join fhir.zulip_topics t on t.id = l.topic_id join fhir.zulip_streams s on s.id = t.stream_id
+        join fhir.zulip_messages m on m.zulip_id = l.message_id left join bots b on b.stream_id = t.stream_id
+       where l.issue_key = ${key}
+       group by 1, 2, 3, 4, 5, b.stream_id
+       order by (b.stream_id is not null), t.participant_count desc, max(m.timestamp) desc limit 20`;
+    return {
+        ...issue, url: JIRA_BROWSE + key,
+        comments, linked: linked.map((l) => ({ ...l, url: JIRA_BROWSE + l.key })),
+        similar: similar.map((s) => ({ ...s, score: Number(s.score), url: JIRA_BROWSE + s.key })),
+        discussions: discussions.map((d) => ({
+            topicId: Number(d.topic_id), stream: d.stream, topic: d.topic, messageCount: Number(d.message_count ?? 0),
+            participants: Number(d.participant_count ?? 0), mentions: Number(d.mentions), lastMentionAt: d.last_mention_at,
+            machineFeed: Boolean(d.machine_feed), url: topicUrl(d.stream, d.topic),
+        })),
+    };
+}
+
+async function qJiraList(a: any) {
+    const limit = Math.max(1, Math.min(1000, Number(a.limit ?? 50)));
+    const f = likeFilters(a, "");
+    const where = f.sql ? `where ${placeFilters(f.sql, 0)}` : "";
+    if (a.groupBy) {
+        if (!(JIRA_GROUPS as readonly string[]).includes(String(a.groupBy))) throw new HttpError(400, `groupBy must be one of ${JIRA_GROUPS.join(", ")}`);
+        return await reader.unsafe(`select ${a.groupBy} as value, count(*)::int as count from fhir.jira_issues ${where} group by 1 order by 2 desc limit ${limit}`, f.params);
+    }
+    const rows: any[] = await reader.unsafe(`select key, title, status, resolution, type, priority, specification, work_group, reporter, updated_at, comment_count
+        from fhir.jira_issues ${where} order by updated_at desc nulls last limit ${limit}`, f.params);
+    return rows.map((r) => ({ ...r, url: JIRA_BROWSE + r.key }));
+}
+
 // ---------------------------------------------------------------- mcp
 
 const TOOLS = [
@@ -589,6 +698,33 @@ const TOOLS = [
             limit: { type: "integer", description: "Max channels listed, 1-100.", default: 10 },
         }, required: ["person"] },
     },
+    {
+        name: "jira_search", description: "Search HL7 FHIR JIRA issues (FHIR-*: change requests, technical corrections, questions on FHIR specifications and IGs) by text in title, description, resolution and comments. Issues whose title holds every term come first.",
+        inputSchema: { type: "object", properties: {
+            q: { type: "string", description: "Search text (websearch syntax: quotes, OR, -word)." },
+            specification: { type: "string", description: "Filter by specification, case-insensitive substring (e.g. 'US Core')." },
+            workGroup: { type: "string", description: "Filter by work group, substring." },
+            status: { type: "string", description: "Filter by status, substring (e.g. 'Triaged', 'Resolved')." },
+            days: { type: "integer", description: "Only issues updated within the last N days." },
+            limit: { type: "integer", description: "Max results, 1-200.", default: 20 },
+        }, required: ["q"] },
+    },
+    {
+        name: "jira_issue", description: "Read one HL7 FHIR JIRA issue: all fields (status, resolution, vote, specification, work group, related artifacts), all comments, linked and similar issues, and chat.fhir.org topics that mention it.",
+        inputSchema: { type: "object", properties: {
+            key: { type: "string", description: "Issue key, e.g. FHIR-48479." },
+        }, required: ["key"] },
+    },
+    {
+        name: "jira_list", description: "List HL7 FHIR JIRA issues by field filters, newest update first, or count them grouped by one field (groupBy).",
+        inputSchema: { type: "object", properties: {
+            specification: { type: "string" }, workGroup: { type: "string" }, status: { type: "string" }, resolution: { type: "string" },
+            type: { type: "string" }, reporter: { type: "string" },
+            days: { type: "integer", description: "Only issues updated within the last N days." },
+            groupBy: { type: "string", enum: JIRA_GROUPS as unknown as string[], description: "Return { value, count } rows grouped by this field." },
+            limit: { type: "integer", description: "Max rows, 1-1000.", default: 50 },
+        } },
+    },
 ];
 
 async function callTool(name: string, args: any) {
@@ -601,6 +737,9 @@ async function callTool(name: string, args: any) {
         case "fhir_streams": return await qStreams(args ?? {});
         case "fhir_message": return await qMessage(args ?? {});
         case "fhir_person": return await qPerson(args ?? {});
+        case "jira_search": return await qJiraSearch(args ?? {});
+        case "jira_issue": return await qJiraIssue(args ?? {});
+        case "jira_list": return await qJiraList(args ?? {});
         default: throw new HttpError(400, `unknown tool: ${name}`);
     }
 }
@@ -613,8 +752,8 @@ async function mcp(body: any, id: Identity, meta: { ip?: string; ua?: string }):
             return rpc({
                 protocolVersion: "2024-11-05",
                 capabilities: { tools: {} },
-                serverInfo: { name: "fhirchat", version: "1.0.0", title: "FHIR community chat mirror (read-only)" },
-                instructions: "Read-only mirror of chat.fhir.org. Start with fhir_stats (layout, row limits) and fhir_streams (channel names), then fhir_search / fhir_hot / fhir_thread / fhir_message / fhir_person, or fhir_sql for aggregates.",
+                serverInfo: { name: "fhirchat", version: "1.2.0", title: "FHIR community chat and HL7 FHIR JIRA mirror (read-only)" },
+                instructions: "Read-only mirror of chat.fhir.org and of HL7 FHIR JIRA (FHIR-* issues). Chat: start with fhir_stats (layout, row limits) and fhir_streams (channel names), then fhir_search / fhir_hot / fhir_thread / fhir_message / fhir_person, or fhir_sql for aggregates. JIRA: jira_search, then jira_issue for one issue with its comments and the chat topics that mention it; jira_list for filters and counts.",
             });
         case "notifications/initialized": case "notifications/cancelled": return null;
         case "ping": return rpc({});
@@ -698,7 +837,10 @@ const server = Bun.serve({
                         "GET|POST /message": "messageId — one message with a permalink to the post",
                         "GET|POST /person": "person (email or name), limit? — author activity",
                         "POST /sql": "{ sql, limit? } — one read-only SELECT/WITH over schema fhir",
-                        "POST /mcp": "JSON-RPC MCP endpoint (tools: fhir_search, fhir_hot, fhir_thread, fhir_stats, fhir_sql, fhir_streams, fhir_message, fhir_person)",
+                        "GET|POST /jira/search": "q, specification?, workGroup?, status?, days?, limit? — HL7 FHIR JIRA issues",
+                        "GET|POST /jira/issue": "key — one issue with comments, linked and similar issues, and chat topics that mention it",
+                        "GET|POST /jira/list": "specification?, workGroup?, status?, resolution?, type?, reporter?, days?, groupBy?, limit?",
+                        "POST /mcp": "JSON-RPC MCP endpoint (tools: fhir_search, fhir_hot, fhir_thread, fhir_stats, fhir_sql, fhir_streams, fhir_message, fhir_person, jira_search, jira_issue, jira_list)",
                     },
                     limits: { defaultRows: DEFAULT_ROWS, maxRows: MAX_ROWS, statementTimeout: "30s", role: "fhir_reader (SELECT on schema fhir only)" },
                 });
@@ -716,6 +858,9 @@ const server = Bun.serve({
             else if (path === "/message") out = await qMessage(a);
             else if (path === "/person") out = await qPerson(a);
             else if (path === "/stats") out = await qStats();
+            else if (path === "/jira/search") out = await qJiraSearch(a);
+            else if (path === "/jira/issue") out = await qJiraIssue(a);
+            else if (path === "/jira/list") out = await qJiraList(a);
             else throw new HttpError(404, "no such endpoint");
 
             await audit({ id, endpoint: path, sql: a?.sql, params: a, rows: Array.isArray(out) ? out.length : out?.rowCount ?? out?.returned, ms: performance.now() - started, ok: true, ...meta });

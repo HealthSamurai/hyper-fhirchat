@@ -59,4 +59,34 @@ UPDATE fhirchat.sync_runs SET finished_at=now(), ok=true,
   WHERE id=(SELECT max(id) FROM fhirchat.sync_runs);
 COMMIT;
 SQL
+
+# HL7 FHIR JIRA (fhir.jira_*), when the loader has it. Issues and comments by synced_at since the last copy
+# (a full copy the first time), links rebuilt whole (they are small). Generated tsv columns are recomputed here.
+if [ "$("${S[@]}" -tAc "SELECT to_regclass('fhir.jira_issues') IS NOT NULL")" = "t" ]; then
+  "${D[@]}" -f "$(dirname "$0")/sql/03_jira.sql" >/dev/null
+  since=$("${D[@]}" -tAc "SELECT coalesce(max(synced_at), 'epoch')::text FROM fhir.jira_issues")
+  icols="key,jira_id,project_key,title,description,type,priority,status,status_category,resolution,type_id,priority_id,status_id,resolution_id,assignee,reporter,created_at,updated_at,resolved_at,watches,specification,work_group,change_category,change_impact,grouping,related_artifacts,related_pages,related_sections,related_url,resolution_description,raised_in_version,applied_for_version,selected_ballot,vote,vote_date,duplicate_issue,duplicate_voted_issue,related_issues,block_vote,request_in_person,ai_issue_summary,ai_comment_summary,ai_resolution_summary,comment_count,synced_at"
+  "${S[@]}" -c "\\copy (SELECT $icols FROM fhir.jira_issues WHERE synced_at >= '$since'::timestamptz - interval '5 minutes') TO STDOUT" > "$tmpdir/jira_issues.tsv"
+  "${S[@]}" -c "\\copy (SELECT c.id,c.issue_key,c.author,c.created_at,c.body FROM fhir.jira_comments c JOIN fhir.jira_issues i ON i.key=c.issue_key WHERE i.synced_at >= '$since'::timestamptz - interval '5 minutes') TO STDOUT" > "$tmpdir/jira_comments.tsv"
+  "${S[@]}" -c "\\copy (SELECT issue_key,related_key,kind FROM fhir.jira_issue_links) TO STDOUT" > "$tmpdir/jira_links.tsv"
+  "${S[@]}" -c "\\copy (SELECT issue_key,message_id,topic_id,found_at FROM fhir.jira_chat_links) TO STDOUT" > "$tmpdir/jira_chat.tsv"
+  "${D[@]}" <<SQL
+BEGIN;
+CREATE TEMP TABLE s_ji AS SELECT $icols FROM fhir.jira_issues LIMIT 0;
+CREATE TEMP TABLE s_jc (id bigint, issue_key text, author text, created_at timestamptz, body text);
+\copy s_ji ($icols) FROM '$tmpdir/jira_issues.tsv'
+\copy s_jc FROM '$tmpdir/jira_comments.tsv'
+INSERT INTO fhir.jira_issues ($icols) SELECT $icols FROM s_ji
+  ON CONFLICT (key) DO UPDATE SET ($icols) = (SELECT $(echo "$icols" | sed 's/[a-z_]*/EXCLUDED.&/g'));
+INSERT INTO fhir.jira_comments (id,issue_key,author,created_at,body) SELECT * FROM s_jc
+  ON CONFLICT (id) DO UPDATE SET issue_key=EXCLUDED.issue_key, author=EXCLUDED.author, created_at=EXCLUDED.created_at, body=EXCLUDED.body;
+TRUNCATE fhir.jira_issue_links;
+\copy fhir.jira_issue_links (issue_key,related_key,kind) FROM '$tmpdir/jira_links.tsv'
+TRUNCATE fhir.jira_chat_links;
+\copy fhir.jira_chat_links (issue_key,message_id,topic_id,found_at) FROM '$tmpdir/jira_chat.tsv'
+UPDATE fhirchat.sync_runs SET detail = coalesce(detail,'') || ' jira_issues=' || (SELECT count(*) FROM s_ji)
+  WHERE id=(SELECT max(id) FROM fhirchat.sync_runs);
+COMMIT;
+SQL
+fi
 echo "sync ok in $(( $(date +%s) - start ))s"

@@ -8,6 +8,9 @@ import post from "./post";
 import author from "./author";
 import sql from "./sql";
 import health from "./health";
+import jiraSearch from "./jiraSearch";
+import jiraIssue from "./jiraIssue";
+import jiraList from "./jiraList";
 
 type Call = { url: string; init: RequestInit };
 
@@ -207,5 +210,51 @@ test("fhirchat.health reports an unreachable service as ok:false with the reason
     expect(out.ok).toBe(false);
     expect(out.baseUrl).toBe("http://127.0.0.1:1");
     expect(out.error).toMatch(/404/);
+    ctx.restore();
+});
+
+test("fhirchat.jiraSearch sends the query and filters to /jira/search and returns the hits", async () => {
+    const { ctx, calls } = mk({ count: 1, items: [{ key: "FHIR-1", title: "t" }] });
+    const hits = await jiraSearch(ctx, null, { query: " additional bindings ", specification: "US Core", limit: 500 });
+    expect(hits.map((h) => h.key)).toEqual(["FHIR-1"]);
+    const url = new URL(calls[0]!.url);
+    expect(url.pathname).toBe("/jira/search");
+    expect(url.searchParams.get("q")).toBe("additional bindings");
+    expect(url.searchParams.get("specification")).toBe("US Core");
+    expect(url.searchParams.get("limit")).toBe("200");
+    expect(url.searchParams.has("status")).toBe(false);
+    ctx.restore();
+});
+
+test("fhirchat.jiraSearch refuses an empty query before any request", async () => {
+    const { ctx, calls } = mk({});
+    await expect(jiraSearch(ctx, null, { query: "  " })).rejects.toThrow(/query is required/);
+    expect(calls.length).toBe(0);
+    ctx.restore();
+});
+
+test("fhirchat.jiraIssue normalises the key and rejects anything that is not one", async () => {
+    const { ctx, calls } = mk({ key: "FHIR-48479", comments: [], linked: [], similar: [], discussions: [] });
+    const one = await jiraIssue(ctx, null, { key: " fhir-48479 " });
+    expect(one.key).toBe("FHIR-48479");
+    expect(new URL(calls[0]!.url).searchParams.get("key")).toBe("FHIR-48479");
+    await expect(jiraIssue(ctx, null, { key: "48479; drop table" })).rejects.toThrow(/not an issue key/);
+    expect(calls.length).toBe(1);
+    ctx.restore();
+});
+
+test("fhirchat.jiraIssue passes on the service's 'not mirrored' answer", async () => {
+    const { ctx } = mk({ error: "FHIR-999999 is not in the mirror" }, 404);
+    await expect(jiraIssue(ctx, null, { key: "FHIR-999999" })).rejects.toThrow(/fhirchat\.jiraIssue: FHIR-999999 is not in the mirror/);
+    ctx.restore();
+});
+
+test("fhirchat.jiraList sends groupBy and filters to /jira/list", async () => {
+    const { ctx, calls } = mk({ count: 2, items: [{ value: "FHIR Infrastructure", count: 10 }, { value: "Orders", count: 5 }] });
+    const rows = await jiraList(ctx, null, { groupBy: "work_group", status: "Triaged", days: 30.4 });
+    expect(rows.length).toBe(2);
+    const url = new URL(calls[0]!.url);
+    expect(url.pathname).toBe("/jira/list");
+    expect([url.searchParams.get("groupBy"), url.searchParams.get("status"), url.searchParams.get("days"), url.searchParams.get("limit")]).toEqual(["work_group", "Triaged", "30", "50"]);
     ctx.restore();
 });
