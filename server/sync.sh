@@ -63,7 +63,10 @@ SQL
 # HL7 FHIR JIRA (fhir.jira_*), when the loader has it. Issues and comments by synced_at since the last copy
 # (a full copy the first time), links rebuilt whole (they are small). Generated tsv columns are recomputed here.
 if [ "$("${S[@]}" -tAc "SELECT to_regclass('fhir.jira_issues') IS NOT NULL")" = "t" ]; then
-  "${D[@]}" -f "$(dirname "$0")/sql/03_jira.sql" >/dev/null
+  # DDL only when the tables are missing: an hourly no-op CREATE IF NOT EXISTS still takes locks.
+  if [ "$("${D[@]}" -tAc "SELECT to_regclass('fhir.jira_chat_links') IS NOT NULL")" != "t" ]; then
+    "${D[@]}" -f "$(dirname "$0")/sql/03_jira.sql" >/dev/null
+  fi
   since=$("${D[@]}" -tAc "SELECT coalesce(max(synced_at), 'epoch')::text FROM fhir.jira_issues")
   icols="key,jira_id,project_key,title,description,type,priority,status,status_category,resolution,type_id,priority_id,status_id,resolution_id,assignee,reporter,created_at,updated_at,resolved_at,watches,specification,work_group,change_category,change_impact,grouping,related_artifacts,related_pages,related_sections,related_url,resolution_description,raised_in_version,applied_for_version,selected_ballot,vote,vote_date,duplicate_issue,duplicate_voted_issue,related_issues,block_vote,request_in_person,ai_issue_summary,ai_comment_summary,ai_resolution_summary,comment_count,synced_at"
   "${S[@]}" -c "\\copy (SELECT $icols FROM fhir.jira_issues WHERE synced_at >= '$since'::timestamptz - interval '5 minutes') TO STDOUT" > "$tmpdir/jira_issues.tsv"

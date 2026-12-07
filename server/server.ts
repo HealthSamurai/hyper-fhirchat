@@ -152,6 +152,14 @@ function guardSql(raw: string): string {
     return q.replace(/;\s*$/, "");
 }
 
+/** A bounded integer parameter: absent → fallback, not a number → 400 (not NaN and a 500), out of range → clamped. */
+function intParam(name: string, v: unknown, fallback: number, min: number, max: number): number {
+    if (v === undefined || v === null || v === "") return fallback;
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new HttpError(400, `${name} must be a number`);
+    return Math.max(min, Math.min(max, Math.trunc(n)));
+}
+
 const DEFAULT_ROWS = 1000;
 
 async function runReadOnly(sql: string, limit: number): Promise<{ rows: any[]; truncated: boolean; limit: number }> {
@@ -222,7 +230,7 @@ async function resolveStream(given: string | undefined | null): Promise<string |
 
 /** Lists the mirrored channels with their size, so a caller never has to guess a channel name. */
 async function qStreams(a: { q?: string; limit?: number }) {
-    const limit = Math.max(1, Math.min(500, Number(a.limit ?? 100)));
+    const limit = intParam("limit", a.limit, 100, 1, 500);
     const q = String(a.q ?? "").trim() || null;
     const rows: any[] = await reader`
     select s.name, count(distinct t.id)::int topics, coalesce(sum(t.message_count), 0)::bigint messages,
@@ -311,7 +319,7 @@ async function qPerson(a: { person?: string; limit?: number }) {
     const who = String(a.person ?? "").trim();
     if (!who) throw new HttpError(400, "person is required (email or full name)");
     const { emails, name, accounts } = await resolvePerson(who);
-    const limit = Math.max(1, Math.min(100, Number(a.limit ?? 10)));
+    const limit = intParam("limit", a.limit, 10, 1, 100);
     const total: any[] = await reader`
     select count(*)::bigint messages, count(distinct topic_id)::int topics,
            to_timestamp(min(timestamp)) first_at, to_timestamp(max(timestamp)) last_at
@@ -336,8 +344,8 @@ async function qPerson(a: { person?: string; limit?: number }) {
 async function qSearch(a: { q: string; stream?: string; days?: number; limit?: number; sender?: string; scope?: string }) {
     const q = String(a.q ?? "").trim();
     if (!q) throw new HttpError(400, "q is required");
-    const limit = Math.max(1, Math.min(200, Number(a.limit ?? 20)));
-    const days = a.days ? Math.max(1, Math.min(7300, Number(a.days))) : null;
+    const limit = intParam("limit", a.limit, 20, 1, 200);
+    const days = a.days ? intParam("days", a.days, 0, 1, 7300) : null;
     const stream = await resolveStream(a.stream);
     // An author who wrote nothing matching is a legitimate empty answer; an author who does not exist in the
     // chat at all is a typo, and must say so rather than look like "no such discussion".
@@ -433,9 +441,9 @@ async function qSearchTopics(a: { q: string; stream: string | null; limit: numbe
 }
 
 async function qHot(a: { days?: number; limit?: number; minMessages?: number; stream?: string }) {
-    const days = Math.max(1, Math.min(365, Number(a.days ?? 7)));
-    const limit = Math.max(1, Math.min(200, Number(a.limit ?? 20)));
-    const minMessages = Math.max(0, Number(a.minMessages ?? 0));
+    const days = intParam("days", a.days, 7, 1, 365);
+    const limit = intParam("limit", a.limit, 20, 1, 200);
+    const minMessages = intParam("minMessages", a.minMessages, 0, 0, 1_000_000);
     const stream = await resolveStream(a.stream);
     const rows: any[] = await reader`
     with recent as (
@@ -461,7 +469,7 @@ async function qHot(a: { days?: number; limit?: number; minMessages?: number; st
 }
 
 async function qThread(a: { topicId?: number; stream?: string; topic?: string; limit?: number }) {
-    const limit = Math.max(1, Math.min(2000, Number(a.limit ?? 500)));
+    const limit = intParam("limit", a.limit, 500, 1, 2000);
     let topicId = Number(a.topicId ?? 0);
     if (!topicId) {
         if (!a.stream || !a.topic) throw new HttpError(400, "topicId, or stream and topic, is required");
@@ -524,7 +532,7 @@ async function qStats() {
 
 async function qSql(a: { sql?: string; limit?: number }) {
     const sql = guardSql(String(a.sql ?? ""));
-    const { rows, truncated, limit } = await runReadOnly(sql, Number(a.limit ?? DEFAULT_ROWS));
+    const { rows, truncated, limit } = await runReadOnly(sql, intParam("limit", a.limit, DEFAULT_ROWS, 1, MAX_ROWS));
     return { rowCount: rows.length, truncated, limit, rows, sql };
 }
 
@@ -541,7 +549,7 @@ function likeFilters(a: any, prefix = "i."): { sql: string; params: any[] } {
     like("specification", a.specification); like("work_group", a.workGroup ?? a.work_group); like("status", a.status);
     like("resolution", a.resolution); like("type", a.type);
     if (a.reporter) { params.push(String(a.reporter)); parts.push(`${prefix}reporter = $${params.length + 100}`); }
-    if (a.days) { params.push(Math.max(1, Math.min(7300, Number(a.days)))); parts.push(`${prefix}updated_at > now() - make_interval(days => $${params.length + 100}::int)`); }
+    if (a.days) { params.push(intParam("days", a.days, 0, 1, 7300)); parts.push(`${prefix}updated_at > now() - make_interval(days => $${params.length + 100}::int)`); }
     return { sql: parts.join(" and "), params };
 }
 
@@ -553,7 +561,7 @@ function placeFilters(sql: string, offset: number): string {
 async function qJiraSearch(a: { q?: string; specification?: string; workGroup?: string; status?: string; days?: number; limit?: number }) {
     const q = String(a.q ?? (a as any).query ?? "").trim();
     if (!q) throw new HttpError(400, "q is required");
-    const limit = Math.max(1, Math.min(200, Number(a.limit ?? 20)));
+    const limit = intParam("limit", a.limit, 20, 1, 200);
     const f = likeFilters(a);
     const where = f.sql ? `where ${placeFilters(f.sql, 1)}` : "";
     const rows: any[] = await reader.unsafe(`
@@ -625,7 +633,7 @@ async function qJiraIssue(a: { key?: string }) {
 }
 
 async function qJiraList(a: any) {
-    const limit = Math.max(1, Math.min(1000, Number(a.limit ?? 50)));
+    const limit = intParam("limit", a.limit, 50, 1, 1000);
     const f = likeFilters(a, "");
     const where = f.sql ? `where ${placeFilters(f.sql, 0)}` : "";
     if (a.groupBy) {

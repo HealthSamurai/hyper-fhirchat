@@ -13,7 +13,7 @@ in the parent directory is its client.
 | `server.ts` | the service (Bun, no dependencies) |
 | `sync.sh` | hourly copy from the loader database into the service database |
 | `sql/01_schema.sql` | extension `pg_trgm`, schema `fhir` (mirror) and `fhirchat` (query log, sync history) in the service database |
-| `sql/03_jira.sql` | JIRA tables (`fhir.jira_*`); `sync.sh` applies it itself when the loader has JIRA |
+| `sql/03_jira.sql` | JIRA tables (`fhir.jira_*`); `sync.sh` applies it once, when the loader has JIRA and the copy does not yet |
 | `sql/02_roles.sql` | read-only role `fhir_reader`; run with `psql "$URL" -v pw="<password>" -f sql/02_roles.sql` |
 | `smoke.ts` | end-to-end test: starts the server with its own test JWKS and runs 60+ checks |
 | `devhub.ts` | local gateway emulator that signs assertions, for manual testing |
@@ -25,7 +25,8 @@ The `fhir` Hyper plugin loads chat.fhir.org and HL7 FHIR JIRA into schema `fhir`
 (`fhir.refresh`, `fhir.jiraRefresh`). `sync.sh` copies
 that schema into a **separate** database the service reads, so heavy queries never hit the working database:
 messages incrementally by `zulip_id`, other tables by upsert plus deletion of vanished rows; JIRA issues and
-their comments by `synced_at`, issue links and chat links rebuilt whole. Topic embeddings
+their comments by `synced_at`, issue links and chat links rebuilt whole. A JIRA comment deleted in JIRA stays in the copy (comments are
+upserted, never deleted); issues are never deleted in that project, they are closed. Topic embeddings
 are not copied; the copy has full-text (GIN) and trigram indexes instead. A full run takes about a minute.
 
 ## Configuration
