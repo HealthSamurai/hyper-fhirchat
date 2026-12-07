@@ -266,10 +266,46 @@ await check("tools/call bad sql", 200, "/mcp", { method: "POST", body: JSON.stri
 {
     const list: any = await check("tools/list has the new tools", 200, "/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/list" }) });
     const names = (list.result?.tools ?? []).map((t: any) => t.name);
-    const want = ["fhir_search", "fhir_hot", "fhir_thread", "fhir_stats", "fhir_sql", "fhir_streams", "fhir_message", "fhir_person"];
+    const want = ["fhir_search", "fhir_hot", "fhir_thread", "fhir_stats", "fhir_sql", "fhir_streams", "fhir_message", "fhir_person", "jira_search", "jira_issue", "jira_list"];
     const ok = want.every((n) => names.includes(n));
     console.log(`${ok ? "ok  " : "FAIL"} MCP offers all ${want.length} tools (${names.length} listed)`); if (!ok) fails++;
     await check("tools/call streams", 200, "/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "fhir_streams", arguments: { limit: 2 } } }) });
+}
+
+console.log("--- HL7 FHIR JIRA ---");
+{
+    const hits: any = await check("jira search", 200, "/jira/search?q=additional%20bindings&limit=5");
+    const items = hits.items ?? [];
+    const titled = items.filter((h: any) => /additional binding/i.test(h.title)).length;
+    const ok = items.length > 0 && titled >= 3 && items.every((h: any) => /^FHIR-\d+$/.test(h.key) && h.url.endsWith(h.key));
+    console.log(`${ok ? "ok  " : "FAIL"} issues with every term in the title come first (${titled} of ${items.length})`); if (!ok) fails++;
+    const key = items[0]?.key ?? "FHIR-1";
+    const one: any = await check("jira issue", 200, `/jira/issue?key=${key}`);
+    const ok2 = one.key === key && Array.isArray(one.comments) && Array.isArray(one.linked) && Array.isArray(one.similar) && Array.isArray(one.discussions) && one.tsv === undefined;
+    console.log(`${ok2 ? "ok  " : "FAIL"} one issue carries comments, links, similar issues and chat discussions, without the search vector`); if (!ok2) fails++;
+    const talked: any = await check("an issue discussed in chat", 200, "/sql", { method: "POST", body: JSON.stringify({ limit: 1, sql: "select issue_key from fhir.jira_chat_links l join fhir.jira_issues i on i.key = l.issue_key group by 1 order by count(distinct topic_id) desc" }) });
+    const talkedKey = rowsOf(talked)[0]?.issue_key;
+    const withChat: any = await check("jira issue with chat", 200, `/jira/issue?key=${talkedKey}`);
+    const ds = withChat.discussions ?? [];
+    const firstBot = ds.findIndex((d: any) => d.machineFeed), lastHuman = ds.map((d: any) => !d.machineFeed).lastIndexOf(true);
+    const ok3 = ds.length > 0 && ds.every((d: any) => d.url?.startsWith("https://chat.fhir.org/")) && (firstBot < 0 || firstBot > lastHuman);
+    console.log(`${ok3 ? "ok  " : "FAIL"} chat topics of an issue have permalinks and bot channels come after people (${ds.length} topics)`); if (!ok3) fails++;
+    await check("jira issue bad key", 400, "/jira/issue?key=drop%20table");
+    await check("jira issue unknown", 404, "/jira/issue?key=FHIR-999999999");
+    await check("jira search needs q", 400, "/jira/search");
+    await check("non-numeric limit is a 400, not a 500", 400, "/jira/search?q=binding&limit=abc");
+    await check("non-numeric days is a 400", 400, "/jira/list?days=soon");
+    await check("non-numeric limit on chat search is a 400", 400, "/search?q=binding&limit=lots");
+    const filtered: any = await check("jira search filtered", 200, "/jira/search?q=binding&status=Applied&limit=5");
+    const ok4 = (filtered.items ?? []).every((h: any) => /applied/i.test(h.status));
+    console.log(`${ok4 ? "ok  " : "FAIL"} status filter holds`); if (!ok4) fails++;
+    const groups: any = await check("jira list grouped", 200, "/jira/list?groupBy=work_group&limit=5");
+    const ok5 = (groups.items ?? []).length > 0 && (groups.items ?? []).every((g: any) => typeof g.count === "number");
+    console.log(`${ok5 ? "ok  " : "FAIL"} groupBy returns counts`); if (!ok5) fails++;
+    await check("jira list bad group", 400, "/jira/list?groupBy=password");
+    await check("jira list injection in filter is data", 200, "/jira/list?status=x%27%20or%201%3D1%20--&limit=2");
+    await check("mcp jira_search", 200, "/mcp", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "jira_search", arguments: { q: "must support", limit: 2 } } }) });
+    await check("reader may query jira tables", 200, "/sql", { method: "POST", body: JSON.stringify({ sql: "select count(*) from fhir.jira_issues" }) });
 }
 
 console.log("--- audit ---");

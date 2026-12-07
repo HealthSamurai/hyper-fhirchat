@@ -1,7 +1,8 @@
-# fhirchat service — read-only access to a chat.fhir.org mirror
+# fhirchat service — read-only access to a chat.fhir.org and HL7 FHIR JIRA mirror
 
 A small Bun HTTP service that serves a mirror of the **public** FHIR community Zulip
-([chat.fhir.org](https://chat.fhir.org), since 2016) to callers admitted by a trusted gateway. There are no
+([chat.fhir.org](https://chat.fhir.org), since 2016) and of the public HL7 JIRA project "FHIR Specification
+Feedback" (`FHIR-*` issues with comments, since 2015) to callers admitted by a trusted gateway. There are no
 passwords for callers: identity comes only from a signed `X-Hn-Assertion` header. The `fhirchat` Hyper plugin
 in the parent directory is its client.
 
@@ -11,7 +12,8 @@ in the parent directory is its client.
 |---|---|
 | `server.ts` | the service (Bun, no dependencies) |
 | `sync.sh` | hourly copy from the loader database into the service database |
-| `sql/01_schema.sql` | schema `fhir` (mirror) and `fhirchat` (query log, sync history) in the service database |
+| `sql/01_schema.sql` | extension `pg_trgm`, schema `fhir` (mirror) and `fhirchat` (query log, sync history) in the service database |
+| `sql/03_jira.sql` | JIRA tables (`fhir.jira_*`); `sync.sh` applies it once, when the loader has JIRA and the copy does not yet |
 | `sql/02_roles.sql` | read-only role `fhir_reader`; run with `psql "$URL" -v pw="<password>" -f sql/02_roles.sql` |
 | `smoke.ts` | end-to-end test: starts the server with its own test JWKS and runs 60+ checks |
 | `devhub.ts` | local gateway emulator that signs assertions, for manual testing |
@@ -19,9 +21,12 @@ in the parent directory is its client.
 
 ## Data flow
 
-The `fhir` Hyper plugin loads chat.fhir.org into schema `fhir` of its own database every hour. `sync.sh` copies
+The `fhir` Hyper plugin loads chat.fhir.org and HL7 FHIR JIRA into schema `fhir` of its own database every hour
+(`fhir.refresh`, `fhir.jiraRefresh`). `sync.sh` copies
 that schema into a **separate** database the service reads, so heavy queries never hit the working database:
-messages incrementally by `zulip_id`, other tables by upsert plus deletion of vanished rows. Topic embeddings
+messages incrementally by `zulip_id`, other tables by upsert plus deletion of vanished rows; JIRA issues and
+their comments by `synced_at`, issue links and chat links rebuilt whole. A JIRA comment deleted in JIRA stays in the copy (comments are
+upserted, never deleted); issues are never deleted in that project, they are closed. Topic embeddings
 are not copied; the copy has full-text (GIN) and trigram indexes instead. A full run takes about a minute.
 
 ## Configuration
@@ -60,7 +65,10 @@ Queries run as role `fhir_reader`: `CONNECT` only on the service database, `USAG
 - `GET|POST /message` — `messageId`: one message, full text and permalink.
 - `GET|POST /person` — `person` (email or name): an author's activity by channel.
 - `POST /sql` — `{ sql, limit? }`: exactly one `SELECT`/`WITH`; 1000 rows unless `limit` (max 2000), `truncated` says when cut.
-- `POST /mcp` — JSON-RPC MCP: `fhir_search`, `fhir_hot`, `fhir_thread`, `fhir_stats`, `fhir_sql`, `fhir_streams`, `fhir_message`, `fhir_person`.
+- `GET|POST /jira/search` — `q`, `specification?`, `workGroup?`, `status?`, `days?`, `limit?` (≤200): issues whose title holds every term first.
+- `GET|POST /jira/issue` — `key`: all fields, comments, linked and similar issues, chat topics that mention it (people first, bot channels last).
+- `GET|POST /jira/list` — `specification?`, `workGroup?`, `status?`, `resolution?`, `type?`, `reporter?`, `days?`, `groupBy?`, `limit?` (≤1000).
+- `POST /mcp` — JSON-RPC MCP: `fhir_search`, `fhir_hot`, `fhir_thread`, `fhir_stats`, `fhir_sql`, `fhir_streams`, `fhir_message`, `fhir_person`, `jira_search`, `jira_issue`, `jira_list`.
 
 A channel is stored by name with spaces (`bulk data`) and appears in URLs as a slug (`bulk-data`); both are
 accepted. An unknown channel or person is a 404 with the closest matches, never a silent empty answer.

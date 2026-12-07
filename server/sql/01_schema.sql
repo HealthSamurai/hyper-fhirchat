@@ -1,5 +1,6 @@
 -- fhirchat mirror schema: read-only copy of hyper.fhir (chat.fhir.org Zulip mirror).
 -- Embeddings are not mirrored (private, large); full-text indexes are added instead.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;   -- similarity() and gin_trgm_ops: suggestions for unknown channels and people
 CREATE SCHEMA IF NOT EXISTS fhir;
 
 CREATE TABLE IF NOT EXISTS fhir.zulip_streams (
