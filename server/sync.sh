@@ -67,6 +67,10 @@ if [ "$("${S[@]}" -tAc "SELECT to_regclass('fhir.jira_issues') IS NOT NULL")" = 
   if [ "$("${D[@]}" -tAc "SELECT to_regclass('fhir.jira_chat_links') IS NOT NULL")" != "t" ]; then
     "${D[@]}" -f "$(dirname "$0")/sql/03_jira.sql" >/dev/null
   fi
+  # 1.2.1: search vectors split paths at . () [] — upgrade a copy made before (marker: the old title expression).
+  if [ "$("${D[@]}" -tAc "SELECT position('regexp_replace' in pg_get_expr(d.adbin, d.adrelid)) = 0 FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum WHERE d.adrelid = 'fhir.jira_issues'::regclass AND a.attname = 'tsv'")" = "t" ]; then
+    "${D[@]}" -f "$(dirname "$0")/sql/04_jira_paths.sql" >/dev/null
+  fi
   since=$("${D[@]}" -tAc "SELECT coalesce(max(synced_at), 'epoch')::text FROM fhir.jira_issues")
   icols="key,jira_id,project_key,title,description,type,priority,status,status_category,resolution,type_id,priority_id,status_id,resolution_id,assignee,reporter,created_at,updated_at,resolved_at,watches,specification,work_group,change_category,change_impact,grouping,related_artifacts,related_pages,related_sections,related_url,resolution_description,raised_in_version,applied_for_version,selected_ballot,vote,vote_date,duplicate_issue,duplicate_voted_issue,related_issues,block_vote,request_in_person,ai_issue_summary,ai_comment_summary,ai_resolution_summary,comment_count,synced_at"
   "${S[@]}" -c "\\copy (SELECT $icols FROM fhir.jira_issues WHERE synced_at >= '$since'::timestamptz - interval '5 minutes') TO STDOUT" > "$tmpdir/jira_issues.tsv"

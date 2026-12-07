@@ -1,4 +1,6 @@
 -- HL7 FHIR JIRA mirror in the service database (copied from the loader's schema fhir by sync.sh).
+-- FHIRPath calls and element paths (Patient.name.hasValue()) are split at . () [] before indexing, the same way the
+-- server splits the query; 04_jira_paths.sql upgrades a copy made before that.
 -- Idempotent: safe to run again. The fhir_reader role gets SELECT through the default privileges of 02_roles.sql;
 -- the GRANT at the end covers a database where those were set up after the tables existed.
 
@@ -22,9 +24,9 @@ CREATE TABLE IF NOT EXISTS fhir.jira_issues (
   comment_count integer NOT NULL DEFAULT 0,
   synced_at timestamptz,
   tsv tsvector GENERATED ALWAYS AS (
-    setweight(to_tsvector('english', key || ' ' || coalesce(title,'')),'A') ||
-    setweight(to_tsvector('english', coalesce(resolution_description,'') || ' ' || coalesce(related_artifacts,'') || ' ' || coalesce(related_pages,'')),'B') ||
-    setweight(to_tsvector('english', left(coalesce(description,''),200000)),'C')
+    setweight(to_tsvector('english', key || ' ' || regexp_replace(coalesce(title,''), '[.()\[\]]', ' ', 'g')),'A') ||
+    setweight(to_tsvector('english', regexp_replace(coalesce(resolution_description,'') || ' ' || coalesce(related_artifacts,'') || ' ' || coalesce(related_pages,''), '[.()\[\]]', ' ', 'g')),'B') ||
+    setweight(to_tsvector('english', regexp_replace(left(coalesce(description,''),200000), '[.()\[\]]', ' ', 'g')),'C')
   ) STORED
 );
 
@@ -32,7 +34,7 @@ CREATE TABLE IF NOT EXISTS fhir.jira_comments (
   id bigint PRIMARY KEY,
   issue_key text NOT NULL,
   author text, created_at timestamptz, body text NOT NULL DEFAULT '',
-  tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', left(body,200000))) STORED
+  tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', regexp_replace(left(body,200000), '[.()\[\]]', ' ', 'g'))) STORED
 );
 
 CREATE TABLE IF NOT EXISTS fhir.jira_issue_links (
