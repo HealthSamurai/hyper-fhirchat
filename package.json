@@ -1,0 +1,24 @@
+{
+  "name": "fhirchat",
+  "private": true,
+  "type": "module",
+  "procs": {
+    "src": "src",
+    "label": "FHIR Chat",
+    "icon": "ph-chats-circle",
+    "description": "Search, read and query a read-only mirror of the public FHIR community chat (chat.fhir.org) served by a fhirchat service.",
+    "domains": [
+      "chat.fhir.org"
+    ],
+    "configuration": {
+      "settings": [
+        "fhirchat.baseUrl"
+      ]
+    }
+  },
+  "version": "1.1.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HealthSamurai/hyper-fhirchat.git"
+  }
+}

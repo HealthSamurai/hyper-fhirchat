@@ -1,0 +1,6 @@
+kind: service
+cmd: "set -a; . $HOME/.config/fhirchat.env; set +a; export SRC_URL=\"$FHIRCHAT_SRC_URL\" DST_URL=\"$FHIRCHAT_ADMIN_URL\"; while true; do sleep 3600; bash sync.sh 2>&1 | grep -v 'too long to be indexed\\|Words longer than' || echo 'sync FAILED'; done"
+cwd: /path/to/fhirchat/server
+restart: { policy: always, backoffMs: [5000, 60000] }
+stop: { signal: SIGTERM, timeoutMs: 20000 }
+logMatch: ["/FAILED/"]

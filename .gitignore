@@ -1,0 +1,4 @@
+.dburl
+.env
+*.env
+node_modules/

@@ -1,0 +1,7 @@
+kind: service
+cmd: "set -a; . $HOME/.config/fhirchat.env; set +a; exec bun server.ts"
+cwd: /path/to/fhirchat/server
+ready: { http: "http://127.0.0.1:8787/health" }
+restart: { policy: always, backoffMs: [1000, 30000] }
+stop: { signal: SIGTERM, timeoutMs: 10000 }
+logMatch: ["/error/i"]
