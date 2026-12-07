@@ -47,7 +47,7 @@ await ctx.fns.fhirchat.jiraList({ groupBy: "work_group" });                     
 conversations between people first and github/CI bot channels last; read one with
 `fhirchat.topic({ topicId })`. In the other direction, `fhirchat.search({ query: "FHIR-45719" })` finds the posts
 that cite an issue. FHIRPath calls and element paths are split at `.`, `()` and `[]`, so `Patient.name.hasValue()`, `hasValue()` and
-`hasValue` find the same issues; a spec name belongs in `specification` ("FHIRPath", "US Core"), not in the query.
+`hasValue` find the same issues (version numbers split too: `R4.0.1` matches `R4 0 1`); a spec name belongs in `specification` ("FHIRPath", "US Core"), not in the query.
 Statuses: Submitted → Triaged → Waiting for Input → Resolved - change required / Resolved - No
 Change → Applied → Published (plus Duplicate, Deferred). An unknown key is an error that says the issue is not
 mirrored, never an empty record.
