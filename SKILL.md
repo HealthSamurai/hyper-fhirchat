@@ -26,6 +26,7 @@ await ctx.fns.fhirchat.author({ person: "Josh Mandel" });           // how much 
 await ctx.fns.fhirchat.hot({ days: 7, minMessages: 5 });            // what is live now
 await ctx.fns.fhirchat.sql({ sql: "select ...", limit: 2000 });     // counts, rankings, time series
 await ctx.fns.fhirchat.health({});                                  // is the service reachable at all
+await ctx.fns.canvas.show({ args: { fn: "fhirchat.searchPage", params: { q: "bulk export" } } });  // show it to a person
 ```
 
 ## HL7 FHIR JIRA
@@ -75,17 +76,45 @@ mirror with no recent traffic returns little or nothing. It is "what moved latel
 
 ## Pages on the canvas
 
-Three `@view` pages show the same data to a person — open them with `canvas.show({ args: { fn, params } })` or link
-them as `/rpc/<fn>?<json>`:
+The functions above return data for an agent; three `@view` pages show the same data to a person on the Hyper
+canvas (the panel beside the chat) or in a browser tab. Each page has an address, so it can be reopened, linked
+from a chat answer and shared.
 
-- `fhirchat.searchPage({ q })` — one field, chat topics and JIRA issues side by side; a key like `FHIR-53811`
-  opens that issue. No `q`: the empty form.
-- `fhirchat.issuePage({ key })` — status, resolution and vote, the decision, description, comments, linked and
-  similar issues, and the chat topics that mention it.
-- `fhirchat.topicPage({ topicId, limit? })` — the whole discussion with authors, dates and permalinks.
+| page | address | shows |
+|---|---|---|
+| `fhirchat.searchPage` | `/rpc/fhirchat.searchPage?{"q":"hasValue"}` | one search field; chat topics on the left, JIRA issues on the right, best first. No `q` — the empty form. `q` = `FHIR-12345` opens that issue |
+| `fhirchat.issuePage` | `/rpc/fhirchat.issuePage?{"key":"FHIR-53811"}` | status and resolution badges, spec, work group, vote, versions, **the decision** (green box), description, comments, linked and similar issues, chat topics that mention it |
+| `fhirchat.topicPage` | `/rpc/fhirchat.topicPage?{"topicId":2732}` | the whole discussion: author, date, text, a ↗ permalink per message; `limit` caps long topics (default 500) |
 
-Every `FHIR-12345` and every `jira.hl7.org/browse/…` link inside a page opens the issue page; chat topics open
-the topic page, so a person can walk between the chat and JIRA without leaving the canvas.
+**Open one** from an agent:
+
+```ts
+await ctx.fns.canvas.show({ args: { fn: "fhirchat.searchPage", params: { q: "fhirpath hasValue" } } });
+await ctx.fns.canvas.show({ args: { fn: "fhirchat.issuePage", params: { key: "FHIR-53811" } } });
+await ctx.fns.canvas.show({ args: { fn: "fhirchat.topicPage", params: { topicId: 2732 } } });
+```
+
+`topicId` comes from `fhirchat.search`, `fhirchat.hot` or `jiraIssue(...).discussions`. Showing the same page
+again switches to its tab instead of opening a second one. In a chat answer, link the address built by
+`ctx.fns.rpc.url({ fn: "fhirchat.issuePage", params: { key: "FHIR-53811" } })` — it percent-encodes the JSON:
+`[FHIR-53811](/rpc/fhirchat.issuePage?%7B%22key%22%3A%22FHIR-53811%22%7D)`.
+
+**Walking between them.** Inside a page every `FHIR-12345` and every `jira.hl7.org/browse/…` link opens the issue
+page; a chat topic in an issue opens the topic page; linked and similar issues open their own page; the search
+field submits to a new search address. The tab follows these links, so a person can go from a question to the
+decision to the discussion behind it without leaving the canvas. "open in JIRA" / "open on chat.fhir.org" and the
+↗ marks go to the original sites in a new browser tab.
+
+**When to open a page and when to answer in text.** Answer in text with the data functions and cite keys and
+permalinks; open a page when the person wants to read the thing itself — a whole discussion, an issue with its
+comments, or a list of hits to choose from. For "find me …" open the search page with the query; for "what was
+decided on FHIR-…" answer with the decision and open the issue page beside it. One issue, one tab: open the next
+issue by a link inside the page or another `canvas.show`, not by pasting its content into html.
+
+The pages only read: they call the same service functions (`search`, `topic`, `jiraSearch`, `jiraIssue`), need
+`fhirchat.baseUrl` like everything else, and an error of the service shows in the page (a failed column in search,
+an error page for an unknown key). Everything from the chat and JIRA is escaped; only links built by the page are
+HTML.
 
 ## Channel names are not their slugs
 
