@@ -73,6 +73,20 @@ worse than an error. An exact email always wins and answers for that address alo
 `hot` measures activity **inside its window**: `recentMessages` counts only messages newer than `days`, and a
 mirror with no recent traffic returns little or nothing. It is "what moved lately", not "what is big".
 
+## Pages on the canvas
+
+Three `@view` pages show the same data to a person — open them with `canvas.show({ args: { fn, params } })` or link
+them as `/rpc/<fn>?<json>`:
+
+- `fhirchat.searchPage({ q })` — one field, chat topics and JIRA issues side by side; a key like `FHIR-53811`
+  opens that issue. No `q`: the empty form.
+- `fhirchat.issuePage({ key })` — status, resolution and vote, the decision, description, comments, linked and
+  similar issues, and the chat topics that mention it.
+- `fhirchat.topicPage({ topicId, limit? })` — the whole discussion with authors, dates and permalinks.
+
+Every `FHIR-12345` and every `jira.hl7.org/browse/…` link inside a page opens the issue page; chat topics open
+the topic page, so a person can walk between the chat and JIRA without leaving the canvas.
+
 ## Channel names are not their slugs
 
 A channel is stored under its real name, which can hold spaces and slashes — `bulk data`,
