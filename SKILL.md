@@ -193,6 +193,12 @@ this: the service applies the same rules to every endpoint.
 The `fhir` plugin owns the mirror itself (chat and JIRA sync, digests) and queries the local database directly. Use
 `fhirchat` when the data should come from the shared service; use `fhir` only in the env that owns the mirror.
 
+## Roadmap
+
+Planned next (design, not implemented): the HL7 specification registry as tables with keys for specs, work groups,
+artifacts and pages, a described schema for SQL (`/schema`, views, column comments), and enrichment — own JSON data
+and notes on any entity. See [docs/design-spec-registry.md](docs/design-spec-registry.md).
+
 ## MCP
 
 The same service speaks MCP at `POST <baseUrl>/mcp` for Claude Desktop and Cursor. The tools are the same
