@@ -258,3 +258,25 @@ test("fhirchat.jiraList sends groupBy and filters to /jira/list", async () => {
     expect([url.searchParams.get("groupBy"), url.searchParams.get("status"), url.searchParams.get("days"), url.searchParams.get("limit")]).toEqual(["work_group", "Triaged", "30", "50"]);
     ctx.restore();
 });
+
+test("latest merges chat and JIRA by time, groups messages per thread and puts on-subject items first", async () => {
+    const { default: latest } = await import("./latest");
+    const now = new Date().toISOString();
+    const recent = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+    const msg = (topicId: number, topic: string, at: string, sender = "A") => ({ topicId, stream: "fhirpath", topic, messageCount: 9, messageId: 1, sender, senderEmail: "", at, excerpt: "x", url: `m${topicId}${at}`, topicUrl: "t", rank: 1, subject: null, summary: null });
+    const ctx: any = { fns: { fhirchat: {
+        search: async (o: any) => o.scope === "topics"
+            ? [{ topicId: 3, stream: "fhirpath", topic: "hasValue again", matchedIn: "title", latest: recent(2), messageCount: 4, url: "t3" }]
+            : [msg(1, "other", recent(10)), msg(1, "other", recent(1), "B"), msg(2, "hasValue", recent(30))],
+        jiraSearch: async () => [
+            { key: "FHIR-1", title: "Clarify hasValue()", status: "Applied", resolution: null, specification: "s", updatedAt: recent(20), url: "u1" },
+            { key: "FHIR-2", title: "Unrelated", status: "Submitted", resolution: null, specification: "s", updatedAt: now, url: "u2" },
+        ],
+    } } };
+    const r = await latest(ctx, null, { query: "hasValue" });
+    expect(r.threads.map((t) => [t.topicId, t.focus, t.hits])).toEqual([[1, "mention", 2], [3, "topic", 0], [2, "topic", 1]]);
+    expect(r.threads[0]!.lastSender).toBe("B");
+    expect(r.issues.map((i) => [i.key, i.focus])).toEqual([["FHIR-2", "text"], ["FHIR-1", "title"]]);
+    expect(r.timeline.map((t) => t.ref)).toEqual(["3", "FHIR-1", "2", "FHIR-2", "1"]);
+    expect(r.truncated).toEqual({ messages: false, issues: false });
+});
