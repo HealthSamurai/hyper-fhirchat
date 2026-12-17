@@ -66,3 +66,26 @@ test("searchPage: no query is just the form, an issue key opens the issue, a fai
     expect(html).toContain("service down");
     expect(html).toContain("FHIR-9");
 });
+
+test("topicPage shows posted Zulip html cleaned, with emoji, mentions, issue links and grouped authors", async () => {
+    const rows = [
+        { zulip_id: 1, avatar_url: "https://avatars.example.org/a.png", content: `<p><span class="user-mention" data-user-id="9">@Bryn</span> see <a href="http://jira.hl7.org/browse/FHIR-41458">FHIR-41458</a> and FHIR-5555 <code>hasValue()</code> <span aria-label="smile" class="emoji emoji-1f642" role="img" title="smile">:smile:</span><img src=x onerror=alert(1)><script>alert(1)</script></p>` },
+        { zulip_id: 2, avatar_url: null, content: `<p><a href="/user_uploads/1/x.png">x.png</a></p>` },
+    ];
+    const cleanHtml = ({ html }: any) => html.replace(/<script[\s\S]*?<\/script>/g, "").replace(/ on\w+=[^\s>]+/g, "");
+    const two = { ...topic, messages: [topic.messages[0], { ...topic.messages[1], sender: "A <script>", at: "2026-01-05T10:05:00.000Z" }] };
+    const html = await topicPage(mk({ topic: async () => two, sql: async () => ({ rows }) }) as any, null, { topicId: 7 });
+    const ctx2: any = mk({ topic: async () => two, sql: async () => ({ rows }) }); ctx2.fns.rpc.cleanHtml = cleanHtml;
+    const h = await topicPage(ctx2, null, { topicId: 7 });
+    expect(h).not.toContain("<script>alert");
+    expect(h).not.toContain("onerror");
+    expect(h).toContain("🙂");
+    expect(h).toContain(`class="user-mention"`);
+    expect(h).toContain(`href="${esc(url({ fn: "fhirchat.issuePage", params: { key: "FHIR-41458" } }))}">FHIR-41458</a>`);
+    expect(h).toContain(`">FHIR-5555</a>`);
+    expect(h).toContain(`href="https://chat.fhir.org/user_uploads/1/x.png" target="_blank"`);
+    expect(h).toContain(`<img class="av" src="https://avatars.example.org/a.png"`);
+    expect(h.match(/class="msg cont"/g)?.length).toBe(1);
+    expect(h).toContain(`class="day"`);
+    expect(html).toContain("&lt;img src=x"); // without cleanHtml the page falls back to plain text
+});
