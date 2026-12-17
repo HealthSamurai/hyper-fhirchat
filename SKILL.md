@@ -17,6 +17,7 @@ original post.
 
 ```ts
 await ctx.fns.fhirchat.stats({});                                   // size, freshness, layout, row limits
+await ctx.fns.fhirchat.latest({ query: "hasValue", days: 365 });    // everything recent on a subject: chat + JIRA, newest first
 await ctx.fns.fhirchat.streams({ query: "bulk" });                  // channel names (needed for `stream`)
 await ctx.fns.fhirchat.search({ query: "bulk export ndjson" });     // matching posts
 await ctx.fns.fhirchat.search({ query: "bulk export", scope: "topics" });  // matching threads
